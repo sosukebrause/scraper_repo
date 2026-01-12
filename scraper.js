@@ -21,7 +21,34 @@ async function scrapeList() {
     const name = $(el).find("a h2").first().text().trim();
     if (!name) return;
 
-    const location = $(el).find("a p").first().text().trim() || null;
+    const rawLocation = $(el).find("a p").first().text().trim() || null;
+
+    // ---- Split location into parts ----
+    let prefecture = null;
+    let area = null;
+    let onsenArea = null;
+
+    if (rawLocation) {
+      // Use any of these separators: ">", "・", "/"
+      const separators = [">", "・", "/"];
+      let parts = [rawLocation]; // default fallback
+
+      for (const sep of separators) {
+        if (rawLocation.includes(sep)) {
+          parts = rawLocation.split(sep).map((p) => p.trim());
+          break; // stop at the first separator found
+        }
+      }
+
+      // Assign based on number of parts
+      prefecture = parts[0] || null;
+      area = parts[1] || null;
+      onsenArea = parts[2] || null;
+    }
+
+    // Final values to insert
+    const locationValue = onsenArea || area || null;
+
     const rawText = $(el).text();
 
     // ---- Price (JPY) ----
@@ -53,7 +80,8 @@ async function scrapeList() {
     results.push({
       source: "ikyu",
       name,
-      location,
+      location: locationValue,
+      prefecture,
       price_display_jpy,
       price_yen_min,
       price_usd_min,
@@ -71,21 +99,23 @@ async function insertRyokans(rows) {
   }
 
   const sql = `
-    INSERT INTO ryokans
-      (source, name, location, price_display_jpy, price_yen_min, price_usd_min, url)
-    VALUES ?
-    ON DUPLICATE KEY UPDATE
-      name = VALUES(name),
-      location = VALUES(location),
-      price_display_jpy = VALUES(price_display_jpy),
-      price_yen_min = VALUES(price_yen_min),
-      price_usd_min = VALUES(price_usd_min)
-  `;
+  INSERT INTO ryokans
+    (source, name, location, prefecture, price_display_jpy, price_yen_min, price_usd_min, url)
+  VALUES ?
+  ON DUPLICATE KEY UPDATE
+    name = VALUES(name),
+    location = VALUES(location),
+    prefecture = VALUES(prefecture),
+    price_display_jpy = VALUES(price_display_jpy),
+    price_yen_min = VALUES(price_yen_min),
+    price_usd_min = VALUES(price_usd_min)
+`;
 
   const values = rows.map((r) => [
     r.source,
     r.name,
     r.location,
+    r.prefecture,
     r.price_display_jpy,
     r.price_yen_min,
     r.price_usd_min,
