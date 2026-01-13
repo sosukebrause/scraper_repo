@@ -3,11 +3,14 @@ import * as cheerio from "cheerio";
 
 import { db } from "./db.js";
 
-const URL =
-  "https://www.ikyu.com/en-us/station/ms1134007/si99/?accommodation_types=INN,RESORT_HOTEL&cid=20260309&cod=20260310&discsort=1&lc=1&ppc=2&rc=1&rmt=06";
+const URLS = [
+  "https://www.ikyu.com/en-us/kanto/130000/?accommodation_types=INN,RESORT_HOTEL&adc=1&cid=20260401&cod=20260402&discsort=1&lc=1&per_page=20&pn=1&ppc=2&rc=1&rmt=06&rtg=4.0&si=6",
+  "https://www.ikyu.com/en-us/search?aca=9&accommodation_types=INN,RESORT_HOTEL&are=160417,160418,160614&cid=20260401&cod=20260402&discsort=1&lc=1&ppc=2&rc=1&rmt=06&rtg=4.0",
+];
 
-async function scrapeList() {
-  const res = await axios.get(URL, {
+// ---- Scrape a single page ----
+async function scrapeList(targetUrl) {
+  const res = await axios.get(targetUrl, {
     headers: {
       "User-Agent":
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
@@ -23,30 +26,33 @@ async function scrapeList() {
 
     const rawLocation = $(el).find("a p").first().text().trim() || null;
 
-    // ---- Split location into parts ----
+    // ---- Split location using multiple separators: >, ・, / ----
     let prefecture = null;
     let area = null;
     let onsenArea = null;
 
     if (rawLocation) {
-      // Use any of these separators: ">", "・", "/"
       const separators = [">", "・", "/"];
-      let parts = [rawLocation]; // default fallback
+      let parts = [rawLocation];
 
       for (const sep of separators) {
         if (rawLocation.includes(sep)) {
           parts = rawLocation.split(sep).map((p) => p.trim());
-          break; // stop at the first separator found
+          break;
         }
       }
 
-      // Assign based on number of parts
-      prefecture = parts[0] || null;
+      // Prefecture: remove the word "Prefecture"
+      if (parts[0]) {
+        prefecture = parts[0].replace(/\s*Prefecture$/i, "").trim();
+      } else {
+        prefecture = null;
+      }
+
       area = parts[1] || null;
       onsenArea = parts[2] || null;
     }
 
-    // Final values to insert
     const locationValue = onsenArea || area || null;
 
     const rawText = $(el).text();
@@ -68,10 +74,7 @@ async function scrapeList() {
     const displayMatch = rawText.match(
       /¥[\d,]+[～〜].*?(Dinner and Breakfast included|Dinner included|Breakfast included|No meals)/
     );
-
-    if (displayMatch) {
-      price_display_jpy = displayMatch[0].trim();
-    }
+    if (displayMatch) price_display_jpy = displayMatch[0].trim();
 
     // ---- URL ----
     const relativeUrl = $(el).find("a").first().attr("href");
@@ -92,6 +95,35 @@ async function scrapeList() {
   return results;
 }
 
+// ---- Scrape all pages for a single URL ----
+async function scrapeAllPages(baseUrl, maxPages = 50) {
+  let allResults = [];
+  let currentPage = 1;
+
+  while (true) {
+    const urlWithPage = `${baseUrl}&page=${currentPage}`;
+    console.log(`Scraping page ${currentPage}: ${urlWithPage}`);
+
+    const results = await scrapeList(urlWithPage);
+    if (!results.length) {
+      console.log("No more results, stopping pagination.");
+      break;
+    }
+
+    console.log(`Found ${results.length} ryokans on page ${currentPage}`);
+    allResults = allResults.concat(results);
+    currentPage++;
+
+    if (currentPage > maxPages) {
+      console.log(`Reached max page limit of ${maxPages}`);
+      break;
+    }
+  }
+
+  return allResults;
+}
+
+// ---- Insert rows into database ----
 async function insertRyokans(rows) {
   if (!rows.length) {
     console.log("No rows to insert");
@@ -99,17 +131,18 @@ async function insertRyokans(rows) {
   }
 
   const sql = `
-  INSERT INTO ryokans
-    (source, name, location, prefecture, price_display_jpy, price_yen_min, price_usd_min, url)
-  VALUES ?
-  ON DUPLICATE KEY UPDATE
-    name = VALUES(name),
-    location = VALUES(location),
-    prefecture = VALUES(prefecture),
-    price_display_jpy = VALUES(price_display_jpy),
-    price_yen_min = VALUES(price_yen_min),
-    price_usd_min = VALUES(price_usd_min)
-`;
+    INSERT INTO ryokans
+      (source, name, location, prefecture, price_display_jpy, price_yen_min, price_usd_min, url)
+    VALUES ?
+    ON DUPLICATE KEY UPDATE
+      name = VALUES(name),
+      location = VALUES(location),
+      prefecture = VALUES(prefecture),
+      price_display_jpy = VALUES(price_display_jpy),
+      price_yen_min = VALUES(price_yen_min),
+      price_usd_min = VALUES(price_usd_min)
+      scrape_timestamp = VALUES(scrape_timestamp)
+  `;
 
   const values = rows.map((r) => [
     r.source,
@@ -120,6 +153,7 @@ async function insertRyokans(rows) {
     r.price_yen_min,
     r.price_usd_min,
     r.url,
+    new Date(),
   ]);
 
   await db.query(sql, [values]);
@@ -128,82 +162,13 @@ async function insertRyokans(rows) {
 
 // ---- RUN ----
 (async () => {
-  const results = await scrapeList();
-  await insertRyokans(results);
+  for (const url of URLS) {
+    console.log(`Starting scrape for URL: ${url}`);
+    const results = await scrapeAllPages(url);
+    console.log(`Inserting ${results.length} ryokans for this URL...`);
+    await insertRyokans(results);
+  }
+
+  console.log("All scraping complete!");
   process.exit(0);
 })();
-
-// import "dotenv/config";
-// import axios from "axios";
-// import * as cheerio from "cheerio";
-// import db from "./db.js";
-
-// const SCRAPFLY_ENDPOINT = "https://api.scrapfly.io/scrape";
-
-// async function scrapeIkyuSearch(url) {
-//   const response = await axios.get(SCRAPFLY_ENDPOINT, {
-//     params: {
-//       key: process.env.SCRAPFLY_KEY,
-//       url: url,
-//       render_js: true,
-//     },
-//   });
-
-//   const html = response.data.result.content;
-//   const $ = cheerio.load(html);
-
-//   const listings = [];
-
-//   $(".planList, .hotelList, .searchResultItem").each((_, el) => {
-//     const name = $(el).find("a").first().text().trim();
-//     const location = $(el).find(".area, .location").text().trim();
-//     const price = $(el).find(".price").text().trim();
-//     const rating = $(el).find(".rating").text().trim();
-//     const listingUrl = $(el).find("a").attr("href");
-
-//     if (name && listingUrl) {
-//       listings.push({
-//         name,
-//         location,
-//         price,
-//         rating,
-//         listing_url: listingUrl.startsWith("http")
-//           ? listingUrl
-//           : `https://www.ikyu.com${listingUrl}`,
-//       });
-//     }
-//   });
-
-//   return listings;
-// }
-
-// async function saveToDatabase(listings) {
-//   const sql = `
-//     INSERT INTO ikyu_search_results
-//     (name, location, price, rating, listing_url)
-//     VALUES (?, ?, ?, ?, ?)
-//   `;
-
-//   for (const l of listings) {
-//     await db.execute(sql, [
-//       l.name,
-//       l.location,
-//       l.price,
-//       l.rating,
-//       l.listing_url,
-//     ]);
-//   }
-// }
-
-// (async () => {
-//   const searchUrl = "https://www.ikyu.com/search/"; // replace with real search URL
-
-//   console.log("Scraping Ikyu search results...");
-//   const results = await scrapeIkyuSearch(searchUrl);
-
-//   console.log(`Found ${results.length} listings`);
-//   await saveToDatabase(results);
-
-//   console.log("Saved to MySQL");
-//   process.exit(0);
-// })();
