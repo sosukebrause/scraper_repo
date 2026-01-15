@@ -1,12 +1,12 @@
 import axios from "axios";
 import * as cheerio from "cheerio";
 
+import { CONFIG } from "./config.js";
 import { db } from "./db.js";
+import { writeJson } from "./output.js";
 
-const URLS = [
-  "https://www.ikyu.com/en-us/kanto/130000/?accommodation_types=INN,RESORT_HOTEL&adc=1&cid=20260401&cod=20260402&discsort=1&lc=1&per_page=20&pn=1&ppc=2&rc=1&rmt=06&rtg=4.0&si=6",
-  "https://www.ikyu.com/en-us/search?aca=9&accommodation_types=INN,RESORT_HOTEL&are=160417,160418,160614&cid=20260401&cod=20260402&discsort=1&lc=1&ppc=2&rc=1&rmt=06&rtg=4.0",
-];
+const URLS = CONFIG.urls;
+const SOURCE = CONFIG.source;
 
 // ---- Scrape a single page ----
 async function scrapeList(targetUrl) {
@@ -25,6 +25,26 @@ async function scrapeList(targetUrl) {
     if (!name) return;
 
     const rawLocation = $(el).find("a p").first().text().trim() || null;
+
+    // ---- Summary & Description (text on the card) ----
+    $(el)
+      .find("a p")
+      .each((i, p) => {
+        console.log(`P[${i}]:`, $(p).text().trim());
+      });
+
+    // const summaryRaw = $(el).find("a p").eq(1).text().trim() || null;
+    // const descriptionRaw = $(el).find("a p").eq(2).text().trim() || null;
+
+    // if (descriptionRaw && descriptionRaw.includes("¥")) {
+    //   console.log("DESCRIPTION CONTAINS ¥:", descriptionRaw);
+    // }
+
+    // // Defensive cleanup (avoid price text)
+    // const cleanText = (t) => (t && !t.includes("¥") ? t : null);
+
+    // const summary = cleanText(summaryRaw);
+    // const description = cleanText(descriptionRaw);
 
     // ---- Split location using multiple separators: >, ・, / ----
     let prefecture = null;
@@ -81,8 +101,10 @@ async function scrapeList(targetUrl) {
     const url = relativeUrl ? `https://www.ikyu.com${relativeUrl}` : null;
 
     results.push({
-      source: "ikyu",
+      source: SOURCE,
       name,
+      summary,
+      description,
       location: locationValue,
       prefecture,
       price_display_jpy,
@@ -131,22 +153,37 @@ async function insertRyokans(rows) {
   }
 
   const sql = `
-    INSERT INTO ryokans
-      (source, name, location, prefecture, price_display_jpy, price_yen_min, price_usd_min, url)
-    VALUES ?
-    ON DUPLICATE KEY UPDATE
-      name = VALUES(name),
-      location = VALUES(location),
-      prefecture = VALUES(prefecture),
-      price_display_jpy = VALUES(price_display_jpy),
-      price_yen_min = VALUES(price_yen_min),
-      price_usd_min = VALUES(price_usd_min)
-      scrape_timestamp = VALUES(scrape_timestamp)
-  `;
+  INSERT INTO ryokans
+    (
+      source,
+      name,
+      summary,
+      description,
+      location,
+      prefecture,
+      price_display_jpy,
+      price_yen_min,
+      price_usd_min,
+      url,
+      scrape_timestamp
+    )
+  VALUES ?
+  ON DUPLICATE KEY UPDATE
+    summary = VALUES(summary),
+    description = VALUES(description),
+    location = VALUES(location),
+    prefecture = VALUES(prefecture),
+    price_display_jpy = VALUES(price_display_jpy),
+    price_yen_min = VALUES(price_yen_min),
+    price_usd_min = VALUES(price_usd_min),
+    scrape_timestamp = VALUES(scrape_timestamp)
+`;
 
   const values = rows.map((r) => [
     r.source,
     r.name,
+    r.summary,
+    r.description,
     r.location,
     r.prefecture,
     r.price_display_jpy,
@@ -162,9 +199,17 @@ async function insertRyokans(rows) {
 
 // ---- RUN ----
 (async () => {
-  for (const url of URLS) {
+  for (const url of CONFIG.urls) {
     console.log(`Starting scrape for URL: ${url}`);
-    const results = await scrapeAllPages(url);
+
+    const results = await scrapeAllPages(url, CONFIG.pagination.maxPages);
+
+    // if (CONFIG.output.writeJson) {
+    //   writeJson(results, CONFIG.source);
+    // }
+
+    writeJson(results, CONFIG.source);
+
     console.log(`Inserting ${results.length} ryokans for this URL...`);
     await insertRyokans(results);
   }
